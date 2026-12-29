@@ -1,0 +1,9 @@
+---
+- name: Check the variables and the host
+  ansible.builtin.import_tasks: assert.yml
+
+- name: Ansible
+  ansible.builtin.import_tasks: ansible.yml
+
+- name: The check
+  ansible.builtin.import_tasks: check.yml

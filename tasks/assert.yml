@@ -1,0 +1,116 @@
+---
+- name: Check what to compare with
+  ansible.builtin.assert:
+    that:
+      - drift_repository is match('^(https://[^@\s]+|ssh://[A-Za-z0-9._-]+@[^\s@]+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+)\Z')
+      - drift_branch is match('^[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
+      - drift_playbook is match('^[A-Za-z0-9_][A-Za-z0-9._/-]*\.ya?ml\Z')
+      - "'..' not in drift_playbook"
+    fail_msg: >-
+      drift_repository is an https:// address without a password, or an SSH one such as
+      git@github.com:acme/infrastructure.git, drift_branch a branch, and drift_playbook the path of a .yml file in it.
+    quiet: true
+
+- name: Check drift_ssh_key
+  ansible.builtin.assert:
+    that:
+      - drift_ssh_key | trim is match(_drift_key_pattern)
+    fail_msg: >-
+      drift_ssh_key is a whole private key without a passphrase, with its BEGIN and END lines and its line breaks.
+    quiet: true
+
+- name: Check drift_deploy_key
+  ansible.builtin.assert:
+    that:
+      - drift_deploy_key | trim is match(_drift_key_pattern)
+    fail_msg: >-
+      drift_deploy_key is a whole private key without a passphrase, with its BEGIN and END lines and its line breaks. drift_repository over SSH needs one.
+    quiet: true
+  when: _drift_over_ssh
+
+- name: Check that the repository's host is known
+  ansible.builtin.assert:
+    that:
+      - drift_known_hosts | reject('match', '^\S+ \S+ \S+[^\n]*\Z') | list | length == 0
+      - >-
+        not _drift_over_ssh
+        or _drift_git_known in drift_known_hosts | map('split', ' ') | map('first') | map('split', ',') | flatten
+    fail_msg: >-
+      drift_known_hosts needs a line for {{ _drift_git_known }}, whose code runs with the keys to every server, and only
+      lines such as "github.com ssh-ed25519 AAAA...".
+    quiet: true
+
+- name: Check how to run it
+  ansible.builtin.assert:
+    that:
+      - drift_setup is not search('\n')
+      - drift_vault_password is not search('\n.')
+      - drift_arguments | reject('match', '^[^\n]+\Z') | list | length == 0
+    fail_msg: >-
+      drift_setup is one line, drift_vault_password one line, and drift_arguments a list of options, each one line.
+    quiet: true
+
+- name: Check that the versions are locked
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.file', drift_requirements) is search('(?m)^ansible-core==\S+')
+      - lookup('ansible.builtin.file', drift_requirements) is search('--hash=sha256:')
+    fail_msg: >-
+      drift_requirements is a file with ansible-core and everything it needs at exact versions with hashes, as
+      uv pip compile --generate-hashes writes it.
+    quiet: true
+
+- name: Check the system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Debian'
+      - ansible_facts.distribution_major_version | int >= 13
+    fail_msg: The role needs Debian 13 or newer on the machine that checks, for its Python. The servers it checks may run others.
+    quiet: true
+
+- name: Check the schedule
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - calendar
+      - "{{ drift_schedule }}"
+  register: drift_calendar
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse a schedule systemd cannot read
+  ansible.builtin.assert:
+    that: drift_calendar.rc == 0
+    fail_msg: "drift_schedule is not a systemd OnCalendar: {{ drift_calendar.stderr }}"
+    quiet: true
+
+# The role makes the user first, so whatever else is there without it is not the role's.
+- name: Look for the user
+  ansible.builtin.getent:
+    database: passwd
+    key: drift
+    fail_key: false
+
+- name: Look for what the role makes
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ _drift_etc }}"
+    - "{{ _drift_state }}"
+    - "{{ _drift_opt }}"
+    - "{{ _drift_command }}"
+    - /etc/systemd/system/drift.service
+  register: drift_there
+
+- name: Refuse what the role did not make
+  vars:
+    user: "{{ ansible_facts.getent_passwd.drift | default(none, true) }}"
+  ansible.builtin.assert:
+    that: >-
+      user[4] == _drift_state if user
+      else drift_there.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      This machine already has {{ 'a user drift' if user else drift_there.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+      that this role did not make.
+    quiet: true

@@ -1,0 +1,134 @@
+---
+- name: Write its keys
+  ansible.builtin.copy:
+    content: "{{ item.content | trim }}\n"
+    dest: "{{ _drift_etc }}/{{ item.name }}"
+    owner: root
+    group: drift
+    mode: "0640"
+  loop:
+    - {name: ssh_key, content: "{{ drift_ssh_key }}"}
+    - {name: deploy_key, content: "{{ drift_deploy_key }}"}
+    - {name: vault_password, content: "{{ drift_vault_password }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.content | length > 0
+  no_log: true
+
+- name: Remove those no longer given
+  ansible.builtin.file:
+    path: "{{ _drift_etc }}/{{ item.name }}"
+    state: absent
+  loop:
+    - {name: deploy_key, given: "{{ drift_deploy_key | length > 0 }}"}
+    - {name: vault_password, given: "{{ drift_vault_password | length > 0 }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  when: not item.given
+
+- name: Write how it connects
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: drift
+    mode: "0640"
+  loop:
+    - {src: known_hosts.j2, dest: "{{ _drift_etc }}/known_hosts"}
+    # ssh reads the user's own file whatever ansible.cfg passes to it.
+    - {src: ssh_config.j2, dest: "{{ _drift_state }}/.ssh/config"}
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Create the callback's directory
+  ansible.builtin.file:
+    path: "{{ _drift_opt }}/callback"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the check
+  ansible.builtin.template:
+    src: check.sh.j2
+    dest: "{{ _drift_opt }}/check"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install what notes the differences
+  ansible.builtin.copy:
+    src: drift_result.py
+    dest: "{{ _drift_opt }}/callback/drift_result.py"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install what reports them
+  ansible.builtin.copy:
+    src: drift.py
+    dest: "{{ _drift_command }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the metrics directory
+  ansible.builtin.file:
+    path: "{{ _drift_textfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - drift.service
+    - drift.timer
+  register: drift_units
+
+# Asked of systemd, so that a run that was cut off here is finished by the next.
+- name: Look whether systemd knows them as they are
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+  loop:
+    - drift.service
+    - drift.timer
+  register: drift_known
+  when: not (ansible_check_mode and drift_units is changed)
+
+- name: Start the timer
+  vars:
+    reload: "{{ drift_units is changed or 'yes' in drift_known.results | map(attribute='status.NeedDaemonReload', default='no') }}"
+  ansible.builtin.systemd_service:
+    name: drift.timer
+    enabled: true
+    state: "{{ 'restarted' if reload | bool else 'started' }}"
+    daemon_reload: "{{ reload | bool }}"
+  when: not (ansible_check_mode and drift_units is changed)
+
+- name: Look for earlier versions of Ansible
+  ansible.builtin.find:
+    paths: "{{ _drift_opt }}"
+    patterns: ansible-*
+    file_type: directory
+  register: drift_venvs
+
+- name: Look whether a check runs
+  ansible.builtin.systemd_service:
+    name: drift.service
+  register: drift_active
+  when: drift_venvs.files | rejectattr('path', 'equalto', _drift_venv) | list | length > 0
+
+# A check that runs may use one; the next run of the role removes it then.
+- name: Remove them
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ drift_venvs.files | map(attribute='path') | difference([_drift_venv]) }}"
+  when: drift_active.status.ActiveState | default('') in ['inactive', 'failed']

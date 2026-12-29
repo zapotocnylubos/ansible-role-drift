@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Check the servers against their playbook on a schedule
+
+[Timer]
+OnCalendar={{ drift_schedule }}
+AccuracySec=1s
+# One missed while the machine was off is done when it is back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

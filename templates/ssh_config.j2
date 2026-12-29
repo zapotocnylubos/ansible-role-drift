@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+{% if _drift_over_ssh %}
+# The repository's host, only by a key known beforehand: its code runs with the keys to every server.
+Match originalhost {{ _drift_git_host }} user {{ drift_repository | regex_replace('^(?:ssh://)?([^@/]+)@.*$', '\\1') }}
+  IdentityFile {{ _drift_etc }}/deploy_key
+  StrictHostKeyChecking yes
+
+{% endif %}
+Match all
+  IdentityFile {{ _drift_etc }}/ssh_key
+  IdentitiesOnly yes
+  BatchMode yes
+  ConnectTimeout 20
+  ServerAliveInterval 15
+  # A server is trusted when first met, and refused when its key changes.
+  StrictHostKeyChecking accept-new
+  GlobalKnownHostsFile {{ _drift_etc }}/known_hosts
+  UserKnownHostsFile {{ _drift_work }}/known_hosts

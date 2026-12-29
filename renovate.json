@@ -1,0 +1,51 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/^files/requirements\\.txt$/"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The release the README tells people to install",
+      "managerFilePatterns": [
+        "/^README\\.md$/"
+      ],
+      "matchStrings": [
+        "src: git\\+https://github\\.com/zapotocnylubos/ansible-role-drift\\.git\\n\\s+version: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "zapotocnylubos/ansible-role-drift",
+      "datasourceTemplate": "github-tags"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The tools only lint and test; batch their updates weekly",
+      "matchFileNames": [
+        "requirements-dev.*",
+        "requirements.yml",
+        ".github/**"
+      ],
+      "groupName": "tooling",
+      "schedule": [
+        "before 6am on monday"
+      ]
+    },
+    {
+      "description": "The Ansible the role installs, with everything it needs, as one lock",
+      "matchFileNames": [
+        "files/requirements.*"
+      ],
+      "groupName": "the role's Ansible"
+    }
+  ]
+}

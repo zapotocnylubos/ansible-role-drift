@@ -1,0 +1,297 @@
+---
+- name: Verify
+  hosts: checker
+  become: true
+  vars:
+    verify_role: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+    metrics: /var/lib/monitoring/textfile/drift.prom
+  tasks:
+    - name: What each refusal must say
+      ansible.builtin.include_tasks: refused.yml
+      loop:
+        - {why: a password in the address, says: drift_repository, vars: {repository: "https://me:token@example.com/a.git"}}
+        - {why: a playbook outside the repository, says: drift_playbook, vars: {playbook: ../site.yml}}
+        - {why: half a key, says: drift_ssh_key, vars: {ssh_key: "-----BEGIN OPENSSH PRIVATE KEY-----"}}
+        - {why: a key with a passphrase, says: drift_ssh_key, vars: {ssh_key: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/locked') }}"}}
+        - {why: no deploy key, says: drift_deploy_key, vars: {deploy_key: ""}}
+        - {why: a repository on an unknown host, says: drift_known_hosts, vars: {known_hosts: ["example.com ssh-ed25519 AAAA"]}}
+        - {why: a schedule systemd cannot read, says: drift_schedule, vars: {schedule: sometimes}}
+        - {why: versions without hashes, says: drift_requirements, vars: {requirements: "{{ verify_role }}/files/requirements.in"}}
+      loop_control:
+        loop_var: verify_refusal
+        label: "{{ verify_refusal.why }}"
+
+    - name: Say that nothing was checked yet
+      ansible.builtin.command: drift
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 1
+        or 'Nothing was checked yet' not in verify_drift.stdout
+
+    - name: Check servers that match
+      ansible.builtin.command: drift run
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 0
+        or 'server: matches' not in verify_drift.stdout
+        or 'twin: matches' not in verify_drift.stdout
+
+    - name: Read the metrics
+      ansible.builtin.command: cat {{ metrics }}
+      register: verify_metrics
+      changed_when: false
+      failed_when: >-
+        'drift_last_run_success 1' not in verify_metrics.stdout_lines
+        or 'drift_server_checked{server="server"} 1' not in verify_metrics.stdout_lines
+        or 'drift_differences{server="server"} 0' not in verify_metrics.stdout_lines
+
+    - name: Change the server by hand
+      delegate_to: server
+      ansible.builtin.shell: echo by-hand > /etc/app.conf
+      changed_when: true
+
+    - name: Check again
+      ansible.builtin.command: drift run
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 1
+        or 'server: 1 difference' not in verify_drift.stdout
+        or 'would change: Configure the app' not in verify_drift.stdout
+
+    - name: It is in the metrics
+      ansible.builtin.command: grep -Fx 'drift_differences{server="server"} 1' {{ metrics }}
+      changed_when: false
+
+    - name: The server was left as it is
+      delegate_to: server
+      ansible.builtin.command: cat /etc/app.conf
+      register: verify_app
+      changed_when: false
+      failed_when: verify_app.stdout != 'by-hand'
+
+    # Ansible blanks out what comes from the vault, but not what is on the server.
+    - name: The difference itself is in the log
+      ansible.builtin.command: drift log
+      register: verify_log
+      changed_when: false
+      failed_when: "'-by-hand' not in verify_log.stdout"
+
+    - name: And nowhere others read
+      args:
+        executable: /bin/bash
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if journalctl --no-pager -u drift.service | grep -E 'by-hand|molecule-(app-secret|vault-password)|PRIVATE KEY'; then exit 1; fi
+        journalctl --no-pager -u drift.service | grep -F 'server: 1 difference'
+        found=$(runuser -u nobody -- find /var/lib/drift /etc/drift -mindepth 1 2>/dev/null || true)
+        test -z "$found"
+      changed_when: false
+
+    - name: Put it back
+      delegate_to: server
+      ansible.builtin.shell: echo secret=molecule-app-secret > /etc/app.conf
+      changed_when: true
+
+    - name: Add a server that is gone
+      delegate_to: server
+      ansible.builtin.shell: |
+        set -eu
+        cd /srv/work/infrastructure
+        echo '    gone: {ansible_host: 10.89.112.99}' >> inventory.yml
+        git commit --quiet -am 'A server that is gone' && git push --quiet origin main
+      changed_when: true
+
+    - name: Check with it
+      ansible.builtin.command: drift run
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 1
+        or 'gone: did not answer' not in verify_drift.stdout
+
+    - name: It is in the metrics too
+      ansible.builtin.command: grep -Fx 'drift_server_checked{server="gone"} 0' {{ metrics }}
+      changed_when: false
+
+    - name: Put a play in front that has it alone
+      delegate_to: server
+      ansible.builtin.shell: |
+        set -eu
+        cd /srv/work/infrastructure
+        sed -i '1i - name: The first\n  hosts: gone' site.yml
+        git commit --quiet -am 'A play for it' && git push --quiet origin main
+      changed_when: true
+
+    - name: Check what Ansible stops
+      ansible.builtin.command: drift run
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 1
+        or 'not to the end' not in verify_drift.stdout
+        or 'server: not checked' not in verify_drift.stdout
+
+    - name: It is no success
+      ansible.builtin.command: grep -Fx -e 'drift_last_run_success 0' -e 'drift_server_checked{server="server"} 0' -c {{ metrics }}
+      register: verify_metrics
+      changed_when: false
+      failed_when: verify_metrics.stdout != '2'
+
+    - name: Put a play last that breaks off between the servers
+      delegate_to: server
+      ansible.builtin.shell: |
+        set -eu
+        cd /srv/work/infrastructure
+        git reset --quiet --hard HEAD~2
+        cat >> site.yml <<'END'
+        - name: The last
+          hosts: all
+          serial: 1
+          tasks:
+            - name: Break off
+              ansible.builtin.fail:
+              when: inventory_hostname == 'server'
+        END
+        git commit --quiet -am 'A play that breaks off' && git push --quiet --force origin main
+      changed_when: true
+
+    - name: Check what breaks off
+      ansible.builtin.command: drift run
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 1
+        or 'server: failed' not in verify_drift.stdout
+        or 'twin: not checked to the end' not in verify_drift.stdout
+
+    # Its group exists only once the playbook runs, so nothing says beforehand which servers it has.
+    - name: Do the same in a group made on the way
+      delegate_to: server
+      ansible.builtin.shell: |
+        set -eu
+        cd /srv/work/infrastructure
+        sed -i '/^- name: The last/,$ s/hosts: all/hosts: made/' site.yml
+        sed -i '/^- name: The last/i - name: Make a group\n  hosts: all\n  tasks:\n    - name: Group\n      ansible.builtin.group_by: {key: made}' site.yml
+        git commit --quiet --amend -a -m 'A group made on the way' && git push --quiet --force origin main
+      changed_when: true
+
+    - name: Check that too
+      ansible.builtin.command: drift run
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 1
+        or 'server: failed' not in verify_drift.stdout
+        or 'twin: not checked to the end' not in verify_drift.stdout
+
+    - name: Take it back
+      delegate_to: server
+      ansible.builtin.shell: |
+        set -eu
+        cd /srv/work/infrastructure
+        git reset --quiet --hard HEAD~1 && git push --quiet --force origin main
+        mv /srv/git /srv/away
+      changed_when: true
+
+    - name: Check without a repository
+      ansible.builtin.command: drift run
+      register: verify_drift
+      changed_when: false
+      failed_when: >-
+        verify_drift.rc != 1
+        or 'failed before it compared' not in verify_drift.stdout
+
+    - name: The servers count as not checked, not as gone
+      ansible.builtin.command: grep -Fx 'drift_server_checked{server="server"} 0' {{ metrics }}
+      changed_when: false
+
+    - name: The last success stays
+      ansible.builtin.shell: |
+        set -eu
+        grep -Fx 'drift_last_run_success 0' {{ metrics }}
+        run=$(sed -n 's/^drift_last_run_timestamp_seconds //p' {{ metrics }})
+        success=$(sed -n 's/^drift_last_success_timestamp_seconds //p' {{ metrics }})
+        test 0 -lt "$success" && test "$success" -lt "$run"
+      changed_when: false
+
+    - name: Leave what the user drift could, to become root by it
+      args:
+        executable: /bin/bash
+      ansible.builtin.shell: |
+        set -euo pipefail
+        site=/var/lib/drift/work/.local/lib/python3.13/site-packages
+        runuser -u drift -- mkdir -p "$site"
+        echo 'import os; os.path.exists("/root/taken") or os.geteuid() or open("/root/taken", "w")' | runuser -u drift -- tee "$site/a.pth"
+        drift run || true
+        test ! -e /root/taken
+        if runuser -u drift -- mv /var/lib/drift/.ssh /var/lib/drift/away; then exit 1; fi
+      changed_when: true
+
+    # twin is reached by a name whose key nobody gave, so it was trusted when first met.
+    - name: Forget a server's key
+      ansible.builtin.shell: |
+        set -eu
+        drift forget {{ hostvars.server.ansible_host }}
+        if drift forget {{ hostvars.server.ansible_host }}; then exit 1; fi
+        test "$(stat -c %U /var/lib/drift/work/known_hosts)" = drift
+      changed_when: true
+
+    - name: Give the server another host key, as another machine at its address has
+      delegate_to: server
+      ansible.builtin.shell: |
+        set -eu
+        mv /srv/away /srv/git
+        cp -p /etc/ssh/ssh_host_ed25519_key /root/host_key
+        rm /etc/ssh/ssh_host_ed25519_key
+        ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+        systemctl restart ssh
+      changed_when: true
+
+    - name: Nothing is fetched from it
+      args:
+        executable: /bin/bash
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if drift run; then exit 1; fi
+        drift log | grep -F 'Host key verification failed'
+      changed_when: false
+
+    - name: Give it back its own
+      delegate_to: server
+      ansible.builtin.shell: cp -p /root/host_key /etc/ssh/ssh_host_ed25519_key && systemctl restart ssh
+      changed_when: true
+
+    - name: Check every 20 seconds, all but one server
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+      vars:
+        drift_schedule: "*:*:0/20"
+        drift_arguments: ["--limit=all:!twin"]
+
+    - name: The timer checks, the limit holds, and the repository is found again
+      ansible.builtin.command: drift
+      register: verify_drift
+      until: verify_drift.rc == 0 and 'twin' not in verify_drift.stdout
+      retries: 30
+      delay: 3
+      changed_when: false
+
+    - name: Stop the timer, and the check it may have started
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - drift.timer
+        - drift.service
+
+    - name: Take the user away, as on a machine with a drift of another kind
+      ansible.builtin.command: usermod --home /home/drift drift
+      changed_when: true
+
+    - name: That is refused
+      ansible.builtin.include_tasks: refused.yml
+      vars:
+        verify_refusal: {why: a user of that name, says: did not make}

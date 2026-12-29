@@ -1,0 +1,53 @@
+---
+argument_specs:
+  main:
+    short_description: Checks on a schedule that servers still match their Ansible playbook
+    options:
+      drift_repository:
+        type: str
+        required: true
+        description: The repository with the playbook, as git clones it.
+      drift_ssh_key:
+        type: str
+        required: true
+        no_log: true
+        description: The private key that logs in to the servers.
+      drift_branch:
+        type: str
+        default: main
+        description: The branch the servers should match.
+      drift_playbook:
+        type: str
+        default: site.yml
+        description: The playbook, by its path in the repository.
+      drift_schedule:
+        type: str
+        default: "*-*-* 05:00"
+        description: When it is checked, as a systemd OnCalendar.
+      drift_deploy_key:
+        type: str
+        default: ""
+        no_log: true
+        description: The private key that may read the repository, when it is reached over SSH.
+      drift_known_hosts:
+        type: list
+        elements: str
+        default: []
+        description: Host keys known beforehand, each a line of known_hosts.
+      drift_vault_password:
+        type: str
+        default: ""
+        no_log: true
+        description: Ansible Vault's password.
+      drift_setup:
+        type: str
+        default: ansible-galaxy install -r requirements.yml
+        description: What the playbook needs before it runs, as a shell command in the fresh clone.
+      drift_arguments:
+        type: list
+        elements: str
+        default: []
+        description: More options for ansible-playbook.
+      drift_requirements:
+        type: str
+        description: A file on the controller with the exact versions and hashes of Ansible and the Python packages it needs.

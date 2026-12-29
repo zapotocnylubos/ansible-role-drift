@@ -1,0 +1,56 @@
+---
+- name: Create the user
+  ansible.builtin.user:
+    name: drift
+    comment: Checks the servers against their playbook
+    home: "{{ _drift_state }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    system: true
+
+- name: Install what it runs on
+  ansible.builtin.apt:
+    name:
+      - git
+      - openssh-client
+      - python3-venv
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ _drift_opt }}", owner: root, group: root, mode: "0755"}
+    - {path: "{{ _drift_etc }}", owner: root, group: drift, mode: "0750"}
+    - {path: "{{ _drift_state }}", owner: root, group: drift, mode: "0750"}
+    - {path: "{{ _drift_state }}/.ssh", owner: root, group: drift, mode: "0750"}
+    - {path: "{{ _drift_state }}/report", owner: root, group: root, mode: "0700"}
+    - {path: "{{ _drift_work }}", owner: drift, group: drift, mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Copy the locked versions
+  ansible.builtin.copy:
+    src: "{{ drift_requirements }}"
+    dest: "{{ _drift_opt }}/requirements.txt"
+    owner: root
+    group: root
+    mode: "0644"
+
+# The marker comes last, so that an installation that was cut off is done again.
+- name: Install Ansible
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 022
+      python3 -m venv --clear {{ _drift_venv }}
+      {{ _drift_venv }}/bin/pip install --quiet --disable-pip-version-check --no-cache-dir --only-binary :all: \
+        --require-hashes -r {{ _drift_opt }}/requirements.txt
+      touch {{ _drift_venv }}/complete
+    creates: "{{ _drift_venv }}/complete"

@@ -1,0 +1,10 @@
+---
+# The role itself needs no collection. Molecule reaches its test hosts, which are containers, with community.docker.
+collections:
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 5.4.2
+  # What it needs, named so that it is not looked up on Ansible Galaxy.
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 1.1.5

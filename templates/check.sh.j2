@@ -1,0 +1,58 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# One check, as the user drift: a fresh clone, what it needs, and the playbook in check mode. What differs is noted by the
+# callback drift_result, and reported by {{ _drift_command }}.
+set -euo pipefail
+umask 077
+cd {{ _drift_work }}
+
+mkdir -p logs
+find logs -name '*.log' -printf '%f\n' | sort -r | tail -n +30 | while read -r old; do rm -f "logs/$old"; done
+log=logs/$(date +%Y%m%dT%H%M%S).log
+ln -sfn "${log#logs/}" logs/latest
+# With what ansible-galaxy installed for the last one: it keeps a role it has, also when requirements.yml asks for another.
+rm -rf repository .ansible result.json servers
+# Only there: a difference can show a secret, and the journal is read by more people and sent elsewhere.
+exec >"$log" 2>&1
+
+export PATH={{ _drift_venv }}/bin:$PATH
+export GIT_TERMINAL_PROMPT=0
+# With one it cannot use, ssh would trust any server.
+if [ -L known_hosts ]; then
+  echo "{{ _drift_work }}/known_hosts is a link, which nothing here makes. Find out who did before you remove it."
+  exit 1
+fi
+if [ -e known_hosts ] && ! { [ -r known_hosts ] && [ -w known_hosts ]; }; then
+  echo "{{ _drift_work }}/known_hosts is not drift's own any more: sudo chown -h drift: {{ _drift_work }}/known_hosts"
+  exit 1
+fi
+
+echo "== Clone"
+git clone --quiet --depth 1 --recurse-submodules --shallow-submodules \
+  --branch {{ drift_branch | quote }} -- {{ drift_repository | quote }} repository
+cd repository
+git log -1 --format='%H %cI %s'
+
+# These win over ansible.cfg.
+export ANSIBLE_CALLBACK_PLUGINS={{ _drift_opt }}/callback ANSIBLE_CALLBACKS_ENABLED=drift_result
+export ANSIBLE_HOST_KEY_CHECKING=True ANSIBLE_NOCOLOR=1 ANSIBLE_RETRY_FILES_ENABLED=False
+# Without it, the servers of an inventory that cannot be read are only missing.
+export ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED=True
+export DRIFT_RESULT={{ _drift_work }}/result.json
+{% if drift_vault_password | length > 0 %}
+export ANSIBLE_VAULT_PASSWORD_FILE={{ _drift_etc }}/vault_password
+{% endif %}
+
+{% if drift_setup | trim | length > 0 %}
+echo "== Set up"
+bash -euo pipefail -c {{ drift_setup | quote }}
+
+{% endif %}
+echo "== Check"
+playbook=(ansible-playbook {{ drift_playbook | quote }}{% for argument in drift_arguments %} {{ argument | quote }}{% endfor %})
+"${playbook[@]}" --list-hosts > {{ _drift_work }}/servers
+# Its own exit code says that a server failed or did not answer, which the result says for each. Without a result it is
+# an error of the playbook as a whole.
+"${playbook[@]}" --check --diff || code=$?
+echo "== Ended with ${code:-0}"
+[ -s "$DRIFT_RESULT" ]

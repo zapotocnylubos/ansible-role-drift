@@ -1,0 +1,26 @@
+---
+all:
+  vars:
+    molecule_network: drift-test
+    molecule_subnet: 10.89.112.0/24
+    molecule_keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    molecule_vault_password: molecule-vault-password
+    server_ip: 10.89.112.20
+  children:
+    hosts_under_test:
+      vars:
+        ansible_connection: community.docker.docker
+        molecule_image: debian:13
+      hosts:
+        checker:
+          ansible_host: drift-test-checker
+          molecule_ip: 10.89.112.10
+          drift_repository: "git@{{ server_ip }}:/srv/git/infrastructure.git"
+          drift_ssh_key: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/server') }}"
+          drift_deploy_key: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/deploy') }}"
+          drift_known_hosts:
+            - "{{ server_ip }} {{ lookup('ansible.builtin.file', molecule_keys ~ '/host.pub') }}"
+          drift_vault_password: "{{ molecule_vault_password }}"
+        server:
+          ansible_host: drift-test-server
+          molecule_ip: "{{ server_ip }}"

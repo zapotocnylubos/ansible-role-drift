@@ -1,0 +1,36 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Check the servers against their playbook
+Documentation=https://github.com/zapotocnylubos/ansible-role-drift
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=drift
+Group=drift
+Environment=HOME={{ _drift_work }} LANG=C.UTF-8
+ExecStart={{ _drift_opt }}/check
+# As root, which alone writes the metrics, and also after a check that failed or took too long.
+ExecStopPost=+{{ _drift_command }} report
+TimeoutStartSec=2h
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths={{ _drift_work }}
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native

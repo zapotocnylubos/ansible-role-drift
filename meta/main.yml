@@ -1,0 +1,19 @@
+---
+galaxy_info:
+  namespace: zapotocnylubos
+  role_name: drift
+  author: Luboš Zápotočný
+  description: Checks every day that your servers still match your Ansible playbook, and reports each one that does not.
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags:
+    - ansible
+    - drift
+    - audit
+    - compliance
+    - monitoring
+dependencies: []

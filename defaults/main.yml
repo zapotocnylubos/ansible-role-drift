@@ -1,0 +1,27 @@
+---
+# Required, with no default:
+# drift_repository: the repository with the playbook, as git clones it: git@github.com:acme/infrastructure.git.
+# drift_ssh_key: the private key that logs in to the servers, in Vault. It is root on all of them; see the README.
+
+drift_branch: main
+# The playbook, by its path in the repository.
+drift_playbook: site.yml
+# When it is checked, as a systemd OnCalendar.
+drift_schedule: "*-*-* 05:00"
+
+# For a repository reached over SSH: the private key that may read it, and nothing more, in Vault.
+drift_deploy_key: ""
+# Host keys known beforehand, each a line of known_hosts. The repository's host must be among them; a server without one
+# is trusted when first met, and refused when its key changes.
+drift_known_hosts: []
+
+# Ansible Vault's password. It replaces a vault_password_file in ansible.cfg.
+drift_vault_password: ""
+
+# What the playbook needs before it runs, as a shell command in the fresh clone.
+drift_setup: ansible-galaxy install -r requirements.yml
+# More options for ansible-playbook, as a list, such as --limit=all:!laptop.
+drift_arguments: []
+# The Ansible that checks: a file on the controller of exact versions with hashes, as uv or pip-tools writes it. Give your
+# own for another version, or for Python packages the playbook needs.
+drift_requirements: "{{ role_path }}/files/requirements.txt"

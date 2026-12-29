@@ -1,0 +1,126 @@
+---
+# The server: an admin the checker logs in as, and the repository, read by a user with the deploy key alone. The
+# repository is as a real one: a vault, a vault_password_file that works on its owner's machine only, and a role of its own
+# from another repository.
+- name: Prepare the server
+  hosts: server
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install SSH and git
+      ansible.builtin.apt:
+        name:
+          - git
+          - openssh-server
+        state: present
+        update_cache: true
+
+    - name: Set its host key
+      ansible.builtin.copy:
+        content: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/host') }}\n"
+        dest: /etc/ssh/ssh_host_ed25519_key
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Offer it alone
+      ansible.builtin.copy:
+        content: "HostKey /etc/ssh/ssh_host_ed25519_key\n"
+        dest: /etc/ssh/sshd_config.d/molecule.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Restart SSH
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+
+    - name: Create the users
+      ansible.builtin.shell: |
+        set -eu
+        useradd --create-home --shell /bin/bash admin
+        useradd --create-home --shell /usr/bin/git-shell git
+        echo 'admin ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/admin
+        for pair in 'admin {{ lookup('ansible.builtin.file', molecule_keys ~ '/server.pub') }}' \
+                    'git {{ lookup('ansible.builtin.file', molecule_keys ~ '/deploy.pub') }}'; do
+          user=${pair%% *}
+          install -d -o "$user" -g "$user" -m 0700 "/home/$user/.ssh"
+          echo "${pair#* }" > "/home/$user/.ssh/authorized_keys"
+        done
+      changed_when: true
+
+    - name: Write the repository
+      vars:
+        secret: "{{ 'app_secret: molecule-app-secret' | ansible.builtin.vault(molecule_vault_password) }}"
+      ansible.builtin.shell: |
+        set -eu
+        git config --system user.name molecule
+        git config --system user.email molecule@example.com
+        git config --system --add safe.directory '*'
+        git config --system init.defaultBranch main
+
+        mkdir -p /srv/work/greeting/tasks /srv/work/greeting/meta && cd /srv/work/greeting
+        echo 'galaxy_info: {author: molecule, description: Greets, license: MIT, min_ansible_version: "2.17"}' > meta/main.yml
+        cat > tasks/main.yml <<'END'
+        - name: Greet
+          ansible.builtin.copy: {content: "Hello\n", dest: /etc/greeting, mode: "0644"}
+        END
+
+        mkdir -p /srv/work/infrastructure/group_vars/all /srv/work/infrastructure/bin && cd /srv/work/infrastructure
+        cat > group_vars/all/vault.yml <<'END'
+        {{ secret | trim }}
+        END
+        printf '#!/bin/sh\nexit 1\n' > bin/vault-pass && chmod +x bin/vault-pass
+        cat > ansible.cfg <<'END'
+        [defaults]
+        inventory = inventory.yml
+        roles_path = galaxy_roles
+        vault_password_file = bin/vault-pass
+        interpreter_python = /usr/bin/python3
+        [ssh_connection]
+        ssh_args = -C -o ControlMaster=auto -o ControlPersist=60s
+        END
+        cat > inventory.yml <<'END'
+        all:
+          vars: {ansible_user: admin}
+          hosts:
+            server: {ansible_host: {{ server_ip }}}
+            twin: {ansible_host: {{ ansible_host }}}
+        END
+        cat > requirements.yml <<'END'
+        roles:
+          - name: greeting
+            src: git+ssh://git@{{ server_ip }}/srv/git/greeting.git
+            version: main
+        END
+        cat > site.yml <<'END'
+        - name: The app
+          hosts: all
+          become: true
+          serial: 1
+          roles:
+            - greeting
+          tasks:
+            - name: Configure the app
+              ansible.builtin.copy: {content: "secret={{ '{{ app_secret }}' }}\n", dest: /etc/app.conf, mode: "0600"}
+        - name: The rest
+          hosts: server
+          become: true
+          tasks:
+            - name: Look at the app
+              ansible.builtin.command: "true"
+              changed_when: false
+        END
+
+        for name in greeting infrastructure; do
+          cd "/srv/work/$name"
+          git init --quiet && git add . && git commit --quiet -m 'First'
+          git init --quiet --bare "/srv/git/$name.git"
+          git remote add origin "/srv/git/$name.git" && git push --quiet origin main
+        done
+        printf 'Hello\n' > /etc/greeting
+        printf 'secret=molecule-app-secret\n' > /etc/app.conf
+        chmod 0600 /etc/app.conf
+      changed_when: true

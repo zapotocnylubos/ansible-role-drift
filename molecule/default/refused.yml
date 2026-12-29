@@ -1,0 +1,30 @@
+---
+# One run of the role with verify_refusal.vars set: it must fail, and its message must say verify_refusal.says.
+- name: Run with {{ verify_refusal.why }}
+  vars:
+    given: "{{ verify_refusal.vars | default({}) }}"
+  block:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+      vars:
+        drift_repository: "{{ given.repository | default('git@' ~ server_ip ~ ':/srv/git/infrastructure.git') }}"
+        drift_ssh_key: "{{ given.ssh_key | default(lookup('ansible.builtin.file', molecule_keys ~ '/server')) }}"
+        drift_deploy_key: "{{ given.deploy_key | default(lookup('ansible.builtin.file', molecule_keys ~ '/deploy')) }}"
+        drift_known_hosts: "{{ given.known_hosts | default([server_ip ~ ' ' ~ lookup('ansible.builtin.file', molecule_keys ~ '/host.pub')]) }}"
+        drift_playbook: "{{ given.playbook | default('site.yml') }}"
+        drift_schedule: "{{ given.schedule | default('daily') }}"
+        drift_requirements: "{{ given.requirements | default(verify_role ~ '/files/requirements.txt') }}"
+
+    - name: Not refused
+      ansible.builtin.fail:
+        msg: "The role took {{ verify_refusal.why }}; it should have refused it."
+      register: verify_not_refused
+  rescue:
+    - name: Refused, saying why
+      ansible.builtin.assert:
+        that:
+          - verify_not_refused is not defined
+          - verify_refusal.says in (ansible_failed_result.msg | default(''))
+        fail_msg: "Refused with: {{ ansible_failed_result.msg | default('') }}"
+        quiet: true

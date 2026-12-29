@@ -1,0 +1,25 @@
+---
+_drift_etc: /etc/drift
+# Root's, so that what the unprivileged user writes stays inside work.
+_drift_state: /var/lib/drift
+_drift_work: /var/lib/drift/work
+_drift_opt: /opt/drift
+_drift_command: /usr/local/sbin/drift
+_drift_textfile_dir: /var/lib/monitoring/textfile
+
+# A virtual environment for each content of drift_requirements and Python, which it links to, so that one is never changed
+# under a running check.
+_drift_venv: >-
+  {{ _drift_opt }}/ansible-{{ (lookup('ansible.builtin.file', drift_requirements, rstrip=false) ~ ansible_facts.python_version)
+  | hash('sha256') | truncate(16, true, '') }}
+
+_drift_over_ssh: "{{ drift_repository is not match('https://') }}"
+# ssh://git@host:22/path or git@host:path.
+_drift_git_host: "{{ drift_repository | regex_replace('^(?:ssh://)?(?:[^@/]+@)?([^:/]+).*$', '\\1') }}"
+_drift_git_port: "{{ drift_repository | regex_search('^ssh://[^/]+:([0-9]+)/', '\\1') | default(['22'], true) | first }}"
+# How known_hosts names it.
+_drift_git_known: "{{ _drift_git_host if _drift_git_port == '22' else '[' ~ _drift_git_host ~ ']:' ~ _drift_git_port }}"
+
+# A private key without a passphrase: OpenSSH's own format names its cipher first, here none.
+_drift_key_pattern: >-
+  ^-----BEGIN (OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU|((RSA|EC) )?PRIVATE KEY-----\n)[\w+/=\n]+-----END [A-Z ]*PRIVATE KEY-----\Z
